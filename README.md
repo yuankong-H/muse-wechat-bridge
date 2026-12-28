@@ -12,8 +12,8 @@
 
 <div align="center">
 
-<img src="docs/screenshot-weather.jpg" width="320" alt="微信里查天气、设提醒、扩写短文">
-<img src="docs/screenshot-longtext.jpg" width="320" alt="长回复自动分段到达">
+<img src="docs/screenshot-weather.jpg" width="240" alt="微信里查天气、设提醒、扩写短文">
+<img src="docs/screenshot-longtext.jpg" width="240" alt="长回复自动分段到达">
 
 *真实使用截图：微信里查天气+设提醒+扩写短文，长回复自动分段*
 
