@@ -201,3 +201,7 @@ printf '%s' "主动推送文本" | venv/bin/python bridge.py queue-proactive
 ## License
 
 MIT，见 [LICENSE](LICENSE)。
+
+## 社区
+
+感谢 [LINUX DO](https://linux.do) 社区的开源推广支持。
