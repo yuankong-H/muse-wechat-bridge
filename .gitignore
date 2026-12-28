@@ -1,0 +1,9 @@
+# 运行时状态与凭据，绝不入库
+state/
+inbox/
+outbox/
+attachments/
+logs/
+venv/
+__pycache__/
+*.pyc
