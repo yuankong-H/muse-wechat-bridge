@@ -75,6 +75,19 @@
 
 你只需要做两件事：回答四个选择、扫一次二维码。
 
+## 🔄 更新（已装好的看这里）
+
+新版改了什么看 [Releases](https://github.com/yuankong-H/muse-wechat-bridge/releases)
+或 [CHANGELOG.md](CHANGELOG.md)。更新不用重扫码、不用重新部署，
+把这段复制发给你的 Muse：
+
+```text
+帮我更新微信桥：拉 yuankong-H/muse-wechat-bridge 最新版，
+只换 bridge.py / start.sh / watch.sh / sentinel.sh / requirements.txt，
+state/ 登录态和我的 config.json 不许动，换之前先备份旧版脚本，
+换完重启桥，让我在微信发一条消息实测，报我这次更新了什么。
+```
+
 ## 🏗️ 原理
 
 ```mermaid
