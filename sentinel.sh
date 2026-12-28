@@ -6,6 +6,39 @@ ROOT="$HOME/workspace/wechat-bridge"
 STATE_DIR="$HATCH_HOOK_STATE_DIR"
 mkdir -p "$STATE_DIR"
 
+# Boot identity for restart forensics: current boot_id sha256 prefix +
+# uptime vs the previous heartbeat's, so sentinel.log can tell a plain
+# process restart (same_boot=true) from a VM reboot / migration
+# (same_boot=false, uptime resets). Raw boot_id is never recorded.
+# Capture BEFORE start.sh overwrites heartbeat.json.
+boot_info() {
+  python3 - "$ROOT" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+def cur_hash():
+    try:
+        raw = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        return hashlib.sha256(raw.encode()).hexdigest()[:16] if raw else None
+    except Exception:
+        return None
+def cur_uptime():
+    try:
+        return round(float(Path("/proc/uptime").read_text().split()[0]), 1)
+    except Exception:
+        return None
+try:
+    hb = json.loads((root / "state" / "heartbeat.json").read_text())
+except Exception:
+    hb = {}
+cur, prev = cur_hash(), hb.get("boot_id_hash")
+same = (cur == prev) if cur and prev else None
+print(f"boot_id_hash={cur} uptime_secs={cur_uptime()} "
+      f"prev_boot_id_hash={prev} prev_uptime_secs={hb.get('uptime_secs')} "
+      f"same_boot={same}")
+PY
+}
+
 # Single watcher instance: other poll invocations exit silently while
 # one instance blocks on inotify (inbox = instant wake, heartbeat
 # writes every 5s keep health checks at poll cadence). Falls back to
@@ -147,30 +180,33 @@ if [ "$KIND" = "restart_unhealthy" ]; then
   if [ "$HATCH_HOOK_DRY_RUN" = "1" ]; then
     silent "wechat-bridge would restart unhealthy (dry run)" "$PAYLOAD"
   else
+    BOOT_INFO=$(boot_info)
     PID=$(printf '%s' "$PAYLOAD" | python3 -c "import json,sys;print(json.load(sys.stdin).get('pid') or '')")
     [ -n "$PID" ] && kill "$PID" 2>/dev/null || true
     sleep 2
     mkdir -p "$ROOT/logs"
     if OUT=$(cd "$ROOT" && timeout 180 ./start.sh 2>&1); then
-      printf '%s bridge_unhealthy restart ok %s\n' "$(date -u +%FT%T%z)" "$OUT" >> "$ROOT/logs/sentinel.log"
+      printf '%s bridge_unhealthy restart ok %s %s\n' "$(date -u +%FT%T%z)" "$BOOT_INFO" "$OUT" >> "$ROOT/logs/sentinel.log"
       wake "wechat-bridge unhealthy restarted, rehang watch" '{"event":"bridge_unhealthy_restarted"}'
     else
-      printf '%s bridge_unhealthy restart FAILED %s\n' "$(date -u +%FT%T%z)" "$OUT" >> "$ROOT/logs/sentinel.log"
+      printf '%s bridge_unhealthy restart FAILED %s %s\n' "$(date -u +%FT%T%z)" "$BOOT_INFO" "$OUT" >> "$ROOT/logs/sentinel.log"
       wake "wechat-bridge unhealthy restart failed" "$PAYLOAD"
     fi
   fi
 elif [ "$KIND" = "restart" ]; then
   if [ "$HATCH_HOOK_DRY_RUN" = "1" ]; then
     silent "wechat-bridge would restart (dry run)" "$PAYLOAD"
-  elif OUT=$(cd "$ROOT" && timeout 180 ./start.sh 2>&1); then
-    mkdir -p "$ROOT/logs"
-    DOWN=$(printf '%s' "$PAYLOAD" | python3 -c "import json,sys;print(json.load(sys.stdin).get('heartbeat_age_secs'))")
-    printf '%s bridge_down down_secs=%s direct_restart ok %s\n' "$(date -u +%FT%T%z)" "$DOWN" "$OUT" >> "$ROOT/logs/sentinel.log"
-    wake "wechat-bridge restarted, rehang watch" '{"event":"bridge_restarted"}'
   else
+    BOOT_INFO=$(boot_info)
     mkdir -p "$ROOT/logs"
-    printf '%s bridge_down direct_restart FAILED %s\n' "$(date -u +%FT%T%z)" "$OUT" >> "$ROOT/logs/sentinel.log"
-    wake "wechat-bridge restart failed" "$PAYLOAD"
+    if OUT=$(cd "$ROOT" && timeout 180 ./start.sh 2>&1); then
+      DOWN=$(printf '%s' "$PAYLOAD" | python3 -c "import json,sys;print(json.load(sys.stdin).get('heartbeat_age_secs'))")
+      printf '%s bridge_down down_secs=%s direct_restart ok %s %s\n' "$(date -u +%FT%T%z)" "$DOWN" "$BOOT_INFO" "$OUT" >> "$ROOT/logs/sentinel.log"
+      wake "wechat-bridge restarted, rehang watch" '{"event":"bridge_restarted"}'
+    else
+      printf '%s bridge_down direct_restart FAILED %s %s\n' "$(date -u +%FT%T%z)" "$BOOT_INFO" "$OUT" >> "$ROOT/logs/sentinel.log"
+      wake "wechat-bridge restart failed" "$PAYLOAD"
+    fi
   fi
 elif [ "$KIND" = "wake" ]; then
   wake "wechat-bridge event" "$PAYLOAD"

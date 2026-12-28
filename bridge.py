@@ -566,6 +566,38 @@ def health_update(**kw) -> None:
         _health.update(kw)
 
 
+# Boot identity for restart forensics: after a natural restart the
+# sentinel/agent compares boot_id_hash before vs after to tell a plain
+# process restart (same boot) from a VM reboot / machine migration
+# (different boot, uptime resets). Only the sha256 prefix is recorded;
+# the raw boot_id never leaves /proc. None on non-Linux / unreadable.
+_boot_id_hash_cache: str | None = None
+_boot_id_hash_read = False
+
+
+def boot_id_hash() -> str | None:
+    global _boot_id_hash_cache, _boot_id_hash_read
+    if not _boot_id_hash_read:
+        _boot_id_hash_read = True
+        try:
+            raw = Path("/proc/sys/kernel/random/boot_id") \
+                .read_text(encoding="utf-8").strip()
+            if raw:
+                _boot_id_hash_cache = hashlib.sha256(
+                    raw.encode("utf-8")).hexdigest()[:16]
+        except OSError:
+            _boot_id_hash_cache = None
+    return _boot_id_hash_cache
+
+
+def uptime_secs() -> float | None:
+    try:
+        return round(float(Path("/proc/uptime")
+                           .read_text(encoding="utf-8").split()[0]), 1)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def app_headers() -> dict:
     return {
         "iLink-App-Id": "bot",
@@ -2502,6 +2534,8 @@ def heartbeat_loop() -> None:
         atomic_write_json(HEARTBEAT_FILE, {
             "pid": os.getpid(), "at": now, "iso": now_iso(),
             "healthy": healthy,
+            "boot_id_hash": boot_id_hash(),
+            "uptime_secs": uptime_secs(),
             "getupdates_last_ok_at": last_ok,
             "getupdates_consecutive_failures":
                 health.get("getupdates_consecutive_failures", 0),
@@ -2627,12 +2661,21 @@ def cmd_run(_args) -> int:
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
+    # Previous heartbeat (pre-restart) for boot comparison in the
+    # bridge_start log line; read before heartbeat_loop overwrites it.
+    prev_hb = read_json(HEARTBEAT_FILE) or {}
     threading.Thread(target=heartbeat_loop, daemon=True).start()
     threading.Thread(target=outbox_loop, args=(bridge,), daemon=True).start()
     bridge.media_manager.start()  # recover pending downloads async
     status, payload, err = bridge.api_post("/ilink/bot/msg/notifystart", {})
     log("bridge_start", pid=os.getpid(), notifystart_http=status,
-        notifystart_ret=(payload or {}).get("ret"))
+        notifystart_ret=(payload or {}).get("ret"),
+        boot_id_hash=boot_id_hash(), uptime_secs=uptime_secs(),
+        prev_boot_id_hash=prev_hb.get("boot_id_hash"),
+        prev_uptime_secs=prev_hb.get("uptime_secs"),
+        same_boot=(prev_hb.get("boot_id_hash") == boot_id_hash()
+                   if prev_hb.get("boot_id_hash") and boot_id_hash()
+                   else None))
     ledger_init()
     ledger_reconcile()
     cursor = ledger_cursor() or (read_json(CURSOR_FILE) or {}).get(
