@@ -1399,13 +1399,18 @@ class Bridge:
 
     # -- sending --------------------------------------------------------
     def send_item(self, to_user_id: str, context_token: str,
-                  item: dict) -> tuple[bool, object]:
+                  item: dict, client_id: str | None = None
+                  ) -> tuple[bool, object]:
         status, payload, err = self.api_post("/ilink/bot/sendmessage", {
             "msg": {
                 "from_user_id": "",
                 "to_user_id": to_user_id,
-                "client_id": (f"{load_config().get('client_id_prefix') or 'muse:'}"
-                              f"{int(time.time()*1000)}-{uuid.uuid4().hex[:8]}"),
+                # Server dedupes by client_id (verified: same ID resent
+                # 3x delivered once), so callers persist one ID per
+                # segment before sending and reuse it on every retry.
+                "client_id": client_id or (
+                    f"{load_config().get('client_id_prefix') or 'muse:'}"
+                    f"{int(time.time()*1000)}-{uuid.uuid4().hex[:8]}"),
                 "message_type": 2,
                 "message_state": 2,
                 "context_token": context_token,
@@ -2228,8 +2233,8 @@ def process_outbox_once(bridge: Bridge) -> None:
 
     Entry states: queued -> sending -> sent | retry_wait (resume from
     next_item_index, already-sent segments never resent) | failed
-    (terminal) | unknown (send outcome unclear: never blindly resent,
-    manual `outbox-retry` requeues) | deferred_quota (waits for the
+    (terminal) | unknown outcomes auto-retry with backoff reusing the
+    persisted per-segment client_id (server dedupes by it) | deferred_quota (waits for the
     next inbound quota window, segments already sent stay sent).
     Claims are persisted with an expiry: a crashed/restarted bridge
     reclaims expired claims; if a segment was in flight at crash time
@@ -2260,15 +2265,13 @@ def process_outbox_once(bridge: Bridge) -> None:
         try:
             if state == "sending" and entry.get(
                     "in_flight_index") is not None:
-                # Previous owner died mid-send: outcome unknown.
-                entry.update(state="unknown", unknown=True,
-                             last_error="claim_expired_in_flight",
-                             unknown_at=now_iso())
-                entry.pop("in_flight_index", None)
-                _outbox_persist(path, entry)
-                log("outbox_unknown", outbox=path.stem,
-                    sent_items=entry.get("sent_items", 0),
-                    reason="claim_expired_in_flight")
+                # Previous owner died mid-send: outcome unclear, but the
+                # segment's client_id was persisted before sending and
+                # the server dedupes by it, so resending is safe.
+                _outbox_retry_or_fail(
+                    path, entry, "claim_expired_in_flight",
+                    "outbox_unknown_retry",
+                    sent_items=entry.get("sent_items", 0))
                 continue
             quota = bridge.quota_snapshot()
             remaining = int(quota.get("remaining", 0))
@@ -2377,9 +2380,18 @@ def process_outbox_once(bridge: Bridge) -> None:
                 entry["in_flight_index"] = global_idx
                 entry["claim"]["expires_at"] = (
                     time.time() + claim_timeout)
+                client_ids = entry.setdefault("client_ids", {})
+                seg_client_id = client_ids.get(str(global_idx))
+                if not seg_client_id:
+                    seg_client_id = (
+                        f"{load_config().get('client_id_prefix') or 'muse:'}"
+                        f"{path.stem}-{global_idx}-"
+                        f"{uuid.uuid4().hex[:12]}")
+                    client_ids[str(global_idx)] = seg_client_id
                 _outbox_persist(path, entry)
                 ok, ret = bridge.send_item(to_user_id, context_token,
-                                           item)
+                                           item,
+                                           client_id=seg_client_id)
                 entry.pop("in_flight_index", None)
                 if ok:
                     sent_this_run += 1
@@ -2409,17 +2421,16 @@ def process_outbox_once(bridge: Bridge) -> None:
                     outcome = "retry"
                 else:
                     # Network error mid-send: server may have accepted
-                    # it. Park as unknown; never blindly resend.
-                    entry.update(state="unknown", unknown=True,
-                                 last_error=f"send_unknown:"
-                                            f"{sanitize_error_detail(ret)}",
-                                 sent_items=next_idx,
-                                 unknown_at=now_iso())
-                    _outbox_persist(path, entry)
-                    log("outbox_unknown", outbox=path.stem,
+                    # it, but the persisted client_id dedupes server
+                    # side, so auto-retry with backoff is safe and no
+                    # manual confirmation is needed.
+                    _outbox_retry_or_fail(
+                        path, entry,
+                        f"send_unknown:{sanitize_error_detail(ret)}",
+                        "outbox_unknown_retry",
                         error=sanitize_error_detail(ret),
                         sent_items=next_idx)
-                    outcome = "unknown"
+                    outcome = "retry"
                 break
             if outcome is None:
                 if next_idx >= total_items:
