@@ -4,9 +4,12 @@
 
 **在微信里和你的 Muse 聊天，和在 App 里用一样。**
 
+[![CI](https://github.com/yuankong-H/muse-wechat-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/yuankong-H/muse-wechat-bridge/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/yuankong-H/muse-wechat-bridge)](https://github.com/yuankong-H/muse-wechat-bridge/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)
-![Status: v0.1](https://img.shields.io/badge/Status-v0.1%20%E8%87%AA%E7%94%A8%E5%AE%9E%E6%B5%8B%E4%B8%AD-orange.svg)
+
+**中文** | [English](README.en.md)
 
 </div>
 
@@ -32,7 +35,19 @@
 - ⚡ **三种速度自己选**：桥转发秒级。快速聊天模式最快 10 秒级回复（轻量会话、不背长上下文）；专用会话模式带完整记忆和工具，回复更懂你、能真干活。想要快选快速，想要全功能选专用会话，长任务先回已开工不干等。
 - 🔔 **卡住会喊你**：任务被批准卡挡住立刻微信提醒去 App 同意；长任务先回已开工、干完主动微信汇报，不用守着问进度。
 
-> 状态：v0.1，自用实测中。六项集中测试全过（见下），部分自然验证项如实标注未验证。
+**和轻量分身方案比，差在哪：**
+
+| | 轻量分身方案 | 本桥 |
+|---|---|---|
+| 谁在回复 | 一个轻量新会话，不记得你们聊过啥 | 你的 Muse 本人，记忆和工具都在 |
+| 长任务 | 回完就忘 | 后台跑，干完主动微信汇报 |
+| 云电脑休眠 | 桥跟着死，要手动救 | 双保活值守 + 哨兵 5 秒查活，断桥约 33 秒自愈（实测） |
+| 消息可靠性 | 尽力而为 | SQLite 账本落盘、段级续发、额度记账，不丢不重 |
+| 速度 | 快，但浅 | 快速模式最快 10 秒级；要深度切专用会话 |
+
+代价也说清：专用会话每条消息背长上下文，比分身费额度、可能更慢。换来的是微信里和 App 里用的是同一个 Muse。
+
+> 状态：v0.1.x，作者每天真在用。六项集中测试全过（见下），还没自然验证到的如实标注。还没到 v1.0，边角问题欢迎提 issue。
 
 **部署时先选四件事（施工前 Muse 会问你）：**
 
