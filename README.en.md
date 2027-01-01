@@ -127,6 +127,12 @@ both self-healed in ~33s; dual-keepalive overlap ~4.5–5 minutes with no
 gap; 40 local simulations passed (crash points, resume, dedup, quota
 deferral).
 
+## 📨 Send-receipt classification (no false "sent" on silent drops)
+
+Measured receipts: a real delivery returns only `{"message_id": ...}` (no `ret`); an account-level silent drop returns HTTP 200 `{"ret": 0}` with no `message_id` and the phone never receives anything. The old check (`HTTP 200 and ret in (0, missing)`) counted silent drops and empty receipts as delivered and closed the entry — the message was lost but reported sent.
+
+The check is now strict: **sent only when HTTP 200, a `message_id` is present, and neither `ret` nor `errcode` is non-zero** (only then is quota consumed). `ret=0` without `message_id`, an empty `{}`, or a non-JSON body is `unknown`: the outbox retries with the same persisted `client_id` (30s/120s backoff, up to 3 attempts; the server dedupes by client_id), and exhaustion ends in an honest `failed` — never a false success, never a quota charge. Every send logs a `send_receipt` line (http/outcome/has_message_id/ret/errcode, no token or content).
+
 ## ⚠️ Known limits (stated plainly)
 
 - The 10-sends-per-24h quota is an official iLink rule, measured, not

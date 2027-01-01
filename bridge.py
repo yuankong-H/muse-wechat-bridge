@@ -1316,6 +1316,35 @@ def _reconcile_terminal_job(job_id: str) -> bool:
     return True
 
 
+def classify_send_receipt(status, payload, err):
+    """Classify a sendmessage receipt: (outcome, code).
+
+    outcome is "sent" | "failed" | "unknown"; code is ("ret", n) /
+    ("errcode", n) for definitive rejections, else a reason string.
+
+    Measured receipts: a real delivery returns only
+    {"message_id": ...} (ret absent). Account-level silent drops
+    return HTTP 200 {"ret": 0} with no message_id and the phone
+    never receives anything, so HTTP 200 / ret==0 alone must never
+    count as sent. Anything ambiguous is "unknown": the outbox
+    retries with the same persisted client_id (server dedupes),
+    and quota is only consumed on a confirmed "sent".
+    """
+    if not isinstance(payload, dict):
+        return "unknown", err or f"http={status} non-dict receipt"
+    ret = payload.get("ret")
+    errcode = payload.get("errcode")
+    if isinstance(ret, int) and ret != 0:
+        return "failed", ("ret", ret)
+    if isinstance(errcode, int) and errcode != 0:
+        return "failed", ("errcode", errcode)
+    if status == 200 and payload.get("message_id") and not err:
+        return "sent", None
+    return "unknown", (f"http={status} ret={ret} errcode={errcode} "
+                       f"has_message_id={bool(payload.get('message_id'))} "
+                       f"err={err}")
+
+
 class Bridge:
     def __init__(self, session: dict):
         self.token = session["bot_token"]
@@ -1417,9 +1446,15 @@ class Bridge:
                 "item_list": [item],
             },
         }, timeout=20.0)
-        ret = payload.get("ret") if isinstance(payload, dict) else None
-        ok = status == 200 and ret in (0, None) and not err
-        return ok, ret if ret is not None else (err or status)
+        outcome, code = classify_send_receipt(status, payload, err)
+        # Receipt fingerprint only; never log tokens or content.
+        log("send_receipt", http=status, outcome=outcome,
+            has_message_id=bool(isinstance(payload, dict)
+                                and payload.get("message_id")),
+            ret=payload.get("ret") if isinstance(payload, dict) else None,
+            errcode=(payload.get("errcode")
+                     if isinstance(payload, dict) else None))
+        return outcome == "sent", code
 
     def upload_media(self, path: Path, kind: str, to_user_id: str):
         """Return (item_dict, cipher_len) or raise RuntimeError."""
@@ -2401,7 +2436,7 @@ def process_outbox_once(bridge: Bridge) -> None:
                     bridge.quota_consume(1)
                     _outbox_persist(path, entry)
                     continue
-                if ret == -2:
+                if ret == ("ret", -2):
                     bridge.quota_mark_exhausted()
                     entry.update(state="failed", failed=True,
                                  fail_reason="send_ret=-2",
@@ -2411,12 +2446,12 @@ def process_outbox_once(bridge: Bridge) -> None:
                     log("outbox_send_failed", outbox=path.stem, ret=ret,
                         sent_items=next_idx, terminal=True)
                     outcome = "failed"
-                elif isinstance(ret, int):
+                elif isinstance(ret, tuple):
                     # Definitive server rejection: safe to retry the
                     # same segment later.
                     _outbox_retry_or_fail(
-                        path, entry, f"send_ret={ret}",
-                        "outbox_send_failed", ret=ret,
+                        path, entry, f"send_{ret[0]}={ret[1]}",
+                        "outbox_send_failed", ret=ret[1],
                         sent_items=next_idx)
                     outcome = "retry"
                 else:

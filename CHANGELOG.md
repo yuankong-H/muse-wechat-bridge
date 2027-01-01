@@ -1,3 +1,6 @@
+## v0.1.6（2027-01-01）
+- 修发送静默丢弃假报成功：真送达回执只有 {"message_id": ...}，账号级静默丢弃回 HTTP 200 {"ret":0} 无 message_id、手机收不到，旧判定会销账报成功。判定改严为 HTTP 200 且有 message_id 且 ret/errcode 无非零才算 sent 并扣额度；ret=0 无 message_id、空 {}、非 JSON 一律 unknown，同 client_id 退避重试（30s/120s、至多3次），耗尽如实 failed。每次发送记 send_receipt 日志（无 secret）。离线分类测试 10 例全过。已装的更新到这一版即可，登录态不受影响。
+
 ## v0.1.5（2026-12-31）
 - 新增英文 README（README.en.md），中英双语，首屏可切换。
 - 新增 CI：每次推送自动检查 bridge.py 编译与三个 shell 脚本语法。
